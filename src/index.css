@@ -1,0 +1,111 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-studio-bg: #131417;
+  --color-studio-panel: #1a1c21;
+  --color-studio-elevated: #21242b;
+  --color-studio-border: #2a2e37;
+  --color-studio-accent: #e67e32;
+  --color-studio-accent-hover: #f09045;
+  --color-studio-curve: #f05d4e;
+  --color-studio-ghost: #6fa3d4;
+  --color-studio-scale: #3da376;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    background-color: #131417;
+    color: #e6e8ec;
+    font-family: var(--font-sans);
+    letter-spacing: 0.005em;
+  }
+
+  /* Custom crisp dark studio scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #141518;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #2f343e;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3f4553;
+  }
+}
+
+/* Precision studio range sliders */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: #2c303a;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: #e67e32;
+  border: 2px solid #131417;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+  background: #f09045;
+}
+
+input[type="range"].studio-slider:focus-visible {
+  outline: none;
+}
+
+input[type="range"].studio-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px rgba(230, 126, 50, 0.45);
+}
+
+input[type="range"].studio-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: #2c303a;
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: #e67e32;
+  border: 2px solid #131417;
+}
+
+/* Zero-latency right-click hold-drag-release highlight for Melodyne tool palette */
+.melodyne-tool-btn[data-hovered="true"] {
+  z-index: 20;
+  background: #e67e32 !important;
+  color: #ffffff !important;
+  box-shadow: inset 0 0 0 1px #9c4a14;
+}
+

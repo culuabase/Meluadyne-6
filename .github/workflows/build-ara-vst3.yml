@@ -1,0 +1,159 @@
+name: Build MeLửa-dyne (ARA2 VST3 for Cubase)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      bump_type:
+        description: 'Version bump type (patch / minor / major / none)'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - none
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-vst3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.os_label }}
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            os_label: Windows_x64
+            generator_args: -G "Visual Studio 17 2022" -A x64
+            vst3_glob: build/MeLuadyne_artefacts/Release/VST3/*.vst3
+            install_path: 'C:\Program Files\Common Files\VST3'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js (for auto version bump)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Auto-bump version & sync plugin metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ -f "vst3/CMakeLists.txt" ]; then
+            SRC_DIR="vst3"
+          else
+            SRC_DIR="."
+          fi
+
+          BUMP_TYPE="${{ github.event.inputs.bump_type }}"
+          if [ -z "$BUMP_TYPE" ]; then BUMP_TYPE="patch"; fi
+
+          # Tag pushes (v*) build the exact tagged version without bumping
+          if [[ "${{ github.ref }}" == refs/tags/v* ]] || [ "$BUMP_TYPE" = "none" ]; then
+            VER=$(grep -Eo 'project\(MeLuadyne VERSION [0-9]+\.[0-9]+\.[0-9]+\)' "${SRC_DIR}/CMakeLists.txt" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+            if [ -z "$VER" ]; then VER="1.2.6"; fi
+            DID_BUMP="false"
+          else
+            if [ -f "scripts/bump-version.mjs" ]; then
+              node scripts/bump-version.mjs "--${BUMP_TYPE}"
+            else
+              OLD_VER=$(grep -Eo 'project\(MeLuadyne VERSION [0-9]+\.[0-9]+\.[0-9]+\)' "${SRC_DIR}/CMakeLists.txt" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+              if [ -z "$OLD_VER" ]; then OLD_VER="1.2.6"; fi
+              IFS='.' read -r MAJ MIN PAT <<< "$OLD_VER"
+              if [ "$BUMP_TYPE" = "major" ]; then VER="$((MAJ + 1)).0.0";
+              elif [ "$BUMP_TYPE" = "minor" ]; then VER="${MAJ}.$((MIN + 1)).0";
+              else VER="${MAJ}.${MIN}.$((PAT + 1))"; fi
+              SLUG="${VER//./}"
+              for f in CMakeLists.txt vst3/CMakeLists.txt; do
+                [ -f "$f" ] && sed -i -E "s/project\\(MeLuadyne VERSION [0-9]+\\.[0-9]+\\.[0-9]+\\)/project(MeLuadyne VERSION ${VER})/g; s/(BUNDLE_ID \"com\\.[^\\\"]+\\.v)[0-9]+(\")/\\1${SLUG}\\2/g" "$f"
+              done
+              for f in Source/PluginEditor.cpp vst3/Source/PluginEditor.cpp; do
+                [ -f "$f" ] && sed -i -E "s/MeLuadyne v[0-9]+\\.[0-9]+\\.[0-9]+ \\(ARA2 VST3\\)/MeLuadyne v${VER} (ARA2 VST3)/g; s/(g\\.drawText\\(\"v)[0-9]+\\.[0-9]+\\.[0-9]+(\",)/\\1${VER}\\2/g" "$f"
+              done
+            fi
+            VER=$(grep -Eo 'project\(MeLuadyne VERSION [0-9]+\.[0-9]+\.[0-9]+\)' "${SRC_DIR}/CMakeLists.txt" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+            if [ -z "$VER" ]; then VER="1.2.6"; fi
+            DID_BUMP="true"
+          fi
+
+          PKG_NAME="MeLuadyne_v${VER}_ARA2_VST3_${{ matrix.os_label }}"
+          echo "src_dir=${SRC_DIR}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "did_bump=${DID_BUMP}" >> "$GITHUB_OUTPUT"
+          echo "Building v${VER} from '${SRC_DIR}' -> ${PKG_NAME}"
+
+      - name: Commit bumped version back to GitHub
+        if: ${{ steps.meta.outputs.did_bump == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') }}
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No version changes to commit."
+          else
+            git commit -m "chore(release): auto-bump MeLuadyne to v${{ steps.meta.outputs.version }} [skip ci]"
+            if ! git push origin "HEAD:${{ github.ref_name }}"; then
+              echo "::warning::Could not push auto-bump commit back to ${{ github.ref_name }} (check repo Settings -> Actions -> Workflow permissions: Read and write)."
+            fi
+          fi
+
+      - name: Configure CMake (JUCE 7.0.12 + ARA_SDK 2.2.0)
+        shell: bash
+        run: |
+          cmake -S "${{ steps.meta.outputs.src_dir }}" -B build ${{ matrix.generator_args }} -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build VST3 (Release)
+        shell: bash
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Package versioned VST3 folder
+        shell: bash
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+          OS_LABEL: ${{ matrix.os_label }}
+          PKG_NAME: ${{ steps.meta.outputs.pkg_name }}
+          INSTALL_PATH: ${{ matrix.install_path }}
+        run: |
+          PKG_DIR="dist/${PKG_NAME}"
+          mkdir -p "$PKG_DIR"
+          cp -r ${{ matrix.vst3_glob }} "$PKG_DIR/"
+          ls -d "$PKG_DIR"/*.vst3 >/dev/null
+          {
+            printf 'MeLuadyne v%s (%s)\n' "$VER" "$OS_LABEL"
+            printf 'Copy *.vst3 folder inside into: %s\n' "$INSTALL_PATH"
+            printf 'In Cubase: Studio -> VST Plug-in Manager -> Rescan -> Audio -> Extensions -> MeLuadyne_v%s\n' "$VER"
+          } > "$PKG_DIR/VERSION.txt"
+          ls -la "$PKG_DIR"
+          {
+            printf '### MeLửa-dyne v%s (%s)\n' "$VER" "$OS_LABEL"
+            printf -- '- Artifact: `%s.zip`\n' "$PKG_NAME"
+            printf -- '- Plugin: `MeLuadyne_v%s.vst3`\n' "$VER"
+            printf -- '- Install path: `%s`\n' "$INSTALL_PATH"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ${{ steps.meta.outputs.pkg_name }}.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.pkg_name }}
+          path: dist/${{ steps.meta.outputs.pkg_name }}/
+          if-no-files-found: error
+          retention-days: 30

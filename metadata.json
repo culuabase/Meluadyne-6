@@ -1,0 +1,6 @@
+{
+  "name": "ToneBlob — Offline Pitch Editor & VST3 Builder",
+  "description": "Studio chỉnh cao độ vocal giống Melodyne chạy hoàn toàn offline trên trình duyệt, kèm công cụ xuất mã nguồn C++ JUCE VST3 cho Cubase.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

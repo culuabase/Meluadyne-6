@@ -1,0 +1,92 @@
+name: Build MeLửa-dyne (ARA2 VST3 for Cubase)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-vst3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.os_label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            os_label: Windows_x64
+            generator_args: -G "Visual Studio 17 2022" -A x64
+            vst3_glob: build/MeLuadyne_artefacts/Release/VST3/*.vst3
+            install_path: 'C:\Program Files\Common Files\VST3'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect CMake source directory & plugin version
+        id: meta
+        shell: bash
+        run: |
+          if [ -f "vst3/CMakeLists.txt" ]; then
+            SRC_DIR="vst3"
+          else
+            SRC_DIR="."
+          fi
+          VER=$(grep -Eo 'project\(MeLuadyne VERSION [0-9]+\.[0-9]+\.[0-9]+\)' "${SRC_DIR}/CMakeLists.txt" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+          if [ -z "$VER" ]; then VER="1.2.5"; fi
+          PKG_NAME="MeLuadyne_v${VER}_ARA2_VST3_${{ matrix.os_label }}"
+          echo "src_dir=${SRC_DIR}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building v${VER} from '${SRC_DIR}' -> ${PKG_NAME}"
+
+      - name: Configure CMake (JUCE 7.0.12 + ARA_SDK 2.2.0)
+        shell: bash
+        run: |
+          cmake -S "${{ steps.meta.outputs.src_dir }}" -B build ${{ matrix.generator_args }} -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build VST3 (Release)
+        shell: bash
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Package versioned VST3 folder
+        shell: bash
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+          OS_LABEL: ${{ matrix.os_label }}
+          PKG_NAME: ${{ steps.meta.outputs.pkg_name }}
+          INSTALL_PATH: ${{ matrix.install_path }}
+        run: |
+          PKG_DIR="dist/${PKG_NAME}"
+          mkdir -p "$PKG_DIR"
+          cp -r ${{ matrix.vst3_glob }} "$PKG_DIR/"
+          ls -d "$PKG_DIR"/*.vst3 >/dev/null
+          {
+            printf 'MeLuadyne v%s (%s)\n' "$VER" "$OS_LABEL"
+            printf 'Copy *.vst3 folder inside into: %s\n' "$INSTALL_PATH"
+            printf 'In Cubase: Studio -> VST Plug-in Manager -> Rescan -> Audio -> Extensions -> MeLuadyne_v%s\n' "$VER"
+          } > "$PKG_DIR/VERSION.txt"
+          ls -la "$PKG_DIR"
+          {
+            printf '### MeLửa-dyne v%s (%s)\n' "$VER" "$OS_LABEL"
+            printf -- '- Artifact: `%s.zip`\n' "$PKG_NAME"
+            printf -- '- Plugin: `MeLuadyne_v%s.vst3`\n' "$VER"
+            printf -- '- Install path: `%s`\n' "$INSTALL_PATH"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload ${{ steps.meta.outputs.pkg_name }}.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.pkg_name }}
+          path: dist/${{ steps.meta.outputs.pkg_name }}/
+          if-no-files-found: error
+          retention-days: 30
