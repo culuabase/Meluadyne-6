@@ -190,6 +190,26 @@ if (wfRaw) {
   writeIfChanged('.github/workflows/build-ara-vst3.yml', updated, changedFiles);
 }
 
+// 8. Update web menu bar version badge
+const menuBarRaw = readIfExists('src/components/MelodyneMenuBar.tsx');
+if (menuBarRaw) {
+  const updated = menuBarRaw.replace(
+    /(\s+)v\d+\.\d+\.\d+(\s*<\/span>\s*<\/div>\s*<\/div>\s*\);\s*};)/g,
+    `$1v${nextVersion}$2`
+  );
+  writeIfChanged('src/components/MelodyneMenuBar.tsx', updated, changedFiles);
+}
+
+// 9. Update offline service worker cache version
+const swRaw = readIfExists('public/sw.js');
+if (swRaw) {
+  const updated = swRaw.replace(
+    /const CACHE_NAME = 'meluadyne-offline-v\d+\.\d+\.\d+';/g,
+    `const CACHE_NAME = 'meluadyne-offline-v${nextVersion}';`
+  );
+  writeIfChanged('public/sw.js', updated, changedFiles);
+}
+
 const result = {
   previousVersion: currentVersion,
   version: nextVersion,

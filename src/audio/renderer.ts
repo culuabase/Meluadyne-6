@@ -297,7 +297,7 @@ function evaluateBoundaryGlideSemitones(
 
   // Incoming transition from previous adjacent note (controlled by note.transitionSmoothPct)
   if (prevNote && note.start - prevNote.end <= 0.28) {
-    const smoothPct = clamp(note.transitionSmoothPct ?? 50, 0, 100);
+    const smoothPct = clamp(note.transitionSmoothPct ?? 20, 0, 100);
     if (smoothPct > 1) {
       const span = 0.04 + (smoothPct / 100) * 0.34; // up to 38% of note onset
       if (tNorm < span) {
@@ -311,7 +311,7 @@ function evaluateBoundaryGlideSemitones(
 
   // Outgoing transition into next adjacent note (controlled by nextNote.transitionSmoothPct)
   if (nextNote && nextNote.start - note.end <= 0.28) {
-    const smoothPct = clamp(nextNote.transitionSmoothPct ?? 50, 0, 100);
+    const smoothPct = clamp(nextNote.transitionSmoothPct ?? 20, 0, 100);
     if (smoothPct > 1) {
       const span = 0.04 + (smoothPct / 100) * 0.34; // up to 38% of note tail
       if (tNorm > 1 - span) {
@@ -872,13 +872,20 @@ export function renderEditedAudioBuffer(
     }
     avgShift /= probeSteps + 1;
 
+    const hasCustomCurve = Boolean(note.customCurve && note.customCurve.length >= 2);
+    const attackPct = note.attackPct ?? 100;
     const isUneditedTiming = Math.abs(noteOutLen - origLen) <= 2 && Math.abs(outStartIdx - origStartIdx) <= 2;
     const isUneditedPitch = maxAbsShift < 0.008 && Math.abs(note.formantShift) < 0.05;
 
     const localBuf = new Float32Array(noteOutLen);
     let avgInGrainRate = 1.0;
 
-    if (isUneditedTiming && isUneditedPitch && !note.customCurve && (!note.vibrato || !note.vibrato.enabled)) {
+    if (
+      isUneditedTiming &&
+      isUneditedPitch &&
+      !hasCustomCurve &&
+      (!note.vibrato || !note.vibrato.enabled)
+    ) {
       // Bit-exact zero-distortion pass-through for untouched notes
       for (let i = 0; i < noteOutLen; i++) {
         const sIdx = origStartIdx + i;
@@ -996,6 +1003,8 @@ export function renderEditedAudioBuffer(
       Math.round(sr * 0.004),
       Math.min(Math.floor(noteOutLen * 0.25), Math.round((note.transitionMs / 1000) * sr))
     );
+    const applyAttackShape = Math.abs(attackPct - 100) >= 6;
+    const attackSamples = Math.round(sr * 0.045);
     for (let i = 0; i < noteOutLen; i++) {
       let env = 1;
       if (i < fadeSamples) {
@@ -1003,9 +1012,15 @@ export function renderEditedAudioBuffer(
       } else if (i > noteOutLen - fadeSamples) {
         env = 0.5 * (1 - Math.cos((Math.PI * (noteOutLen - i)) / fadeSamples));
       }
+      let attackGain = 1;
+      if (applyAttackShape && i < attackSamples) {
+        const atkEnv = 1 - i / attackSamples;
+        const atkDb = ((attackPct - 100) / 100) * 6 * atkEnv * atkEnv;
+        attackGain = dbToLinear(atkDb);
+      }
       const tNorm = noteOutLen > 1 ? i / (noteOutLen - 1) : 0;
-      const vibAmp = !note.isSibilant && !note.customCurve ? evaluateVibratoAmpMod(note, tNorm) : 1;
-      out[outStartIdx + i] += localBuf[i] * linearGain * env * vibAmp;
+      const vibAmp = !note.isSibilant && !hasCustomCurve ? evaluateVibratoAmpMod(note, tNorm) : 1;
+      out[outStartIdx + i] += localBuf[i] * linearGain * attackGain * env * vibAmp;
     }
   }
 

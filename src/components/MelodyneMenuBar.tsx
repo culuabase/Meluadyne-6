@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlgorithmMode, CanvasTheme, DemoStyle, ScaleType } from '../types/pitch';
+import { formatShortcutKey, ToolShortcutMap } from '../types/shortcuts';
 
 interface MelodyneMenuBarProps {
   algorithm: AlgorithmMode;
@@ -14,6 +15,7 @@ interface MelodyneMenuBarProps {
   noteAuditionEnabled: boolean;
   isSolo: boolean;
   snapToScale: boolean;
+  toolShortcuts: ToolShortcutMap;
   onImportAudio: () => void;
   onToggleRecord: () => void;
   onLoadDemo: (style: DemoStyle) => void;
@@ -66,6 +68,7 @@ export const MelodyneMenuBar: React.FC<MelodyneMenuBarProps> = ({
   noteAuditionEnabled,
   isSolo,
   snapToScale,
+  toolShortcuts,
   onImportAudio,
   onToggleRecord,
   onLoadDemo,
@@ -113,8 +116,18 @@ export const MelodyneMenuBar: React.FC<MelodyneMenuBarProps> = ({
         setOpenSub(null);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenu(null);
+        setOpenSub(null);
+      }
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   const toggleMenu = (key: MenuKey) => {
@@ -454,14 +467,16 @@ export const MelodyneMenuBar: React.FC<MelodyneMenuBarProps> = ({
                 <p>Công cụ Cắt: Nhấn đúp để cắt hoặc gộp</p>
                 <p>Đè chuột phải + kéo: chọn công cụ nhanh</p>
                 <p>Alt + kéo: chỉnh mịn cents</p>
-                <p>1–6: chuyển công cụ  |  7 / L: vẽ line Vovious</p>
+                <p>
+                  {formatShortcutKey(toolShortcuts.main)}–{formatShortcutKey(toolShortcuts.split)}: công cụ chính  |  {formatShortcutKey(toolShortcuts.draw)}: vẽ line Vovious
+                </p>
               </div>
             </div>
           )}
         </div>
       </div>
 
-      {/* Right: Classic MeLửa-dyne studio wordmark — red "Lửa" only */}
+      {/* Right: Classic MeLửa-dyne studio wordmark — red "Lửa" only + synced version */}
       <div className="flex items-center gap-1 pr-2 whitespace-nowrap shrink-0">
         <span
           className={`font-display text-[12px] font-bold tracking-tight ${
@@ -476,6 +491,13 @@ export const MelodyneMenuBar: React.FC<MelodyneMenuBarProps> = ({
           }`}
         >
           studio
+        </span>
+        <span
+          className={`ml-0.5 font-mono text-[9.5px] ${
+            isClassic ? 'text-[#727885]' : 'text-[#6b7280]'
+          }`}
+        >
+          v1.2.6
         </span>
       </div>
     </div>

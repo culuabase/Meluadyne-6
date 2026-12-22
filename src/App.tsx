@@ -101,6 +101,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [trackName, setTrackName] = useState('Pop Lead (Mẫu offline)');
+  const [trackLoadSeq, setTrackLoadSeq] = useState(0);
   const [duration, setDuration] = useState(5.2);
   const [globalPeaks, setGlobalPeaks] = useState<number[]>([]);
   const [notes, setNotes] = useState<PitchNote[]>([]);
@@ -215,6 +216,22 @@ export default function App() {
     tool,
   ]);
 
+  const cancelActiveRecording = useCallback(() => {
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.onstop = () => {
+        rec.stream.getTracks().forEach((t) => t.stop());
+      };
+      try {
+        rec.stop();
+      } catch {
+        rec.stream.getTracks().forEach((t) => t.stop());
+      }
+      mediaRecorderRef.current = null;
+      setIsRecording(false);
+    }
+  }, []);
+
   const stopPlayback = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
@@ -250,6 +267,7 @@ export default function App() {
         setGlobalPeaks(result.peaks);
         setNotes(result.notes);
         setSelectedIds(new Set());
+        setTrackLoadSeq((seq) => seq + 1);
         setHistory([
           {
             notes: result.notes.map((n) => ({
@@ -294,6 +312,7 @@ export default function App() {
 
   const handleLoadDemo = useCallback(
     (style: DemoStyle) => {
+      cancelActiveRecording();
       const ctx = ensureAudioContext();
       const buf = generateDemoVocalBuffer(ctx, style);
       const meta = getDemoMetadata(style);
@@ -305,7 +324,7 @@ export default function App() {
             : 'R&B Run (Mẫu offline)';
       loadAudioBuffer(buf, label, meta.bpm, meta.keyRoot, meta.scale);
     },
-    [ensureAudioContext, loadAudioBuffer]
+    [cancelActiveRecording, ensureAudioContext, loadAudioBuffer]
   );
 
   const cloneNotesForHistory = (list: PitchNote[]): PitchNote[] =>
@@ -371,12 +390,8 @@ export default function App() {
     [isBypassed, notes]
   );
 
-  const startPlaybackFrom = useCallback(
-    (offsetSec: number) => {
-      const ctx = ensureAudioContext();
-      const buf = getPlaybackBuffer(ctx);
-      if (!buf) return;
-
+  const startBufferPlayback = useCallback(
+    (ctx: AudioContext, buf: AudioBuffer, offsetSec: number) => {
       stopPlayback();
 
       const safeOffset = clamp(offsetSec, 0, Math.max(0, buf.duration - 0.02));
@@ -411,7 +426,17 @@ export default function App() {
       };
       rafRef.current = requestAnimationFrame(tick);
     },
-    [ensureAudioContext, getPlaybackBuffer, isLooping, stopPlayback]
+    [isLooping, stopPlayback]
+  );
+
+  const startPlaybackFrom = useCallback(
+    (offsetSec: number) => {
+      const ctx = ensureAudioContext();
+      const buf = getPlaybackBuffer(ctx);
+      if (!buf) return;
+      startBufferPlayback(ctx, buf, offsetSec);
+    },
+    [ensureAudioContext, getPlaybackBuffer, startBufferPlayback]
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -422,47 +447,29 @@ export default function App() {
     }
   }, [duration, isPlaying, playheadTime, startPlaybackFrom, stopPlayback]);
 
-  // Seamlessly switch A/B bypass during active playback!
-  const handleToggleBypass = useCallback(() => {
-    const next = !isBypassed;
-    setIsBypassed(next);
-    if (isPlaying) {
-      const currentT = playheadTime;
-      const ctx = ensureAudioContext();
-      const src = sourceBufferRef.current;
-      if (!src) return;
-      const buf = next ? src : renderEditedAudioBuffer(ctx, src, notes);
-      if (!next) {
-        renderedBufferRef.current = buf;
-        renderedDirtyRef.current = false;
-      }
-      stopPlayback();
-      const srcNode = ctx.createBufferSource();
-      srcNode.buffer = buf;
-      srcNode.loop = isLooping;
-      srcNode.connect(ctx.destination);
-      playbackSourceRef.current = srcNode;
-      playbackStartCtxTimeRef.current = ctx.currentTime;
-      playbackOffsetSecRef.current = clamp(currentT, 0, Math.max(0, buf.duration - 0.02));
-      setIsPlaying(true);
-      srcNode.onended = () => {
-        if (playbackSourceRef.current === srcNode && !isLooping) {
-          stopPlayback();
-          setPlayheadTime(0);
+  // Seamlessly switch A/B bypass using the exact live audio clock position
+  const handleSetBypass = useCallback(
+    (next: boolean) => {
+      if (next === isBypassed) return;
+      setIsBypassed(next);
+      if (isPlaying) {
+        const ctx = ensureAudioContext();
+        const src = sourceBufferRef.current;
+        if (!src) return;
+        let currentT = playbackOffsetSecRef.current + (ctx.currentTime - playbackStartCtxTimeRef.current);
+        const buf = next ? src : renderEditedAudioBuffer(ctx, src, notes);
+        if (!next) {
+          renderedBufferRef.current = buf;
+          renderedDirtyRef.current = false;
         }
-      };
-      srcNode.start(0, playbackOffsetSecRef.current);
-      const tick = () => {
-        if (!playbackSourceRef.current || !audioCtxRef.current) return;
-        const elapsed = audioCtxRef.current.currentTime - playbackStartCtxTimeRef.current;
-        let curr = playbackOffsetSecRef.current + elapsed;
-        if (isLooping && buf.duration > 0) curr %= buf.duration;
-        setPlayheadTime(Math.min(buf.duration, curr));
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      rafRef.current = requestAnimationFrame(tick);
-    }
-  }, [ensureAudioContext, isBypassed, isLooping, isPlaying, notes, playheadTime, stopPlayback]);
+        if (isLooping && buf.duration > 0) {
+          currentT = ((currentT % buf.duration) + buf.duration) % buf.duration;
+        }
+        startBufferPlayback(ctx, buf, currentT);
+      }
+    },
+    [ensureAudioContext, isBypassed, isLooping, isPlaying, notes, startBufferPlayback]
+  );
 
   const handleSeek = useCallback(
     (time: number) => {
@@ -521,8 +528,10 @@ export default function App() {
       if (holdAuditionHandleRef.current) {
         holdAuditionHandleRef.current.stop();
       }
+      stopPlayback();
+      cancelActiveRecording();
     };
-  }, []);
+  }, [cancelActiveRecording, stopPlayback]);
 
   const handleAutoDetectKey = useCallback(() => {
     if (notes.length === 0) return;
@@ -537,6 +546,7 @@ export default function App() {
   const handleImportFile = useCallback(
     async (file: File) => {
       try {
+        cancelActiveRecording();
         setIsAnalyzing(true);
         const ctx = ensureAudioContext();
         const arrayBuf = await file.arrayBuffer();
@@ -547,7 +557,7 @@ export default function App() {
         showNotice('Không đọc được file âm thanh này. Hãy thử WAV/MP3/OGG.');
       }
     },
-    [ensureAudioContext, loadAudioBuffer, showNotice]
+    [cancelActiveRecording, ensureAudioContext, loadAudioBuffer, showNotice]
   );
 
   // Microphone recording offline
@@ -721,11 +731,11 @@ export default function App() {
           : Math.round(n.origMidi);
         const amount = centerPct / 100;
         const nextMidi = n.origMidi + (ideal - n.origMidi) * amount;
-        const nextDrift = Math.round(100 - driftPct * 0.85);
+        const nextDrift = Math.max(0, Math.round(100 - driftPct));
         return {
           ...n,
           targetMidi: nextMidi,
-          driftPct: Math.max(0, nextDrift),
+          driftPct: nextDrift,
         };
       });
       handleNotesChange(updated, true, 'Correct Pitch Macro');
@@ -744,7 +754,7 @@ export default function App() {
         if (!targetAll && !selectedIds.has(n.id)) return n;
         const nearest = Math.round(n.origStart / step) * step;
         const len = n.end - n.start;
-        const nextStart = Math.max(0, n.start + (nearest - n.start) * amt);
+        const nextStart = Math.max(0, n.origStart + (nearest - n.origStart) * amt);
         return { ...n, start: nextStart, end: nextStart + len };
       });
       handleNotesChange(updated, true, 'Quantize Time Macro');
@@ -1187,7 +1197,7 @@ export default function App() {
     e.preventDefault();
     setIsDraggingFile(false);
     const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('audio/')) {
+    if (file && (file.type.startsWith('audio/') || /\.(wav|mp3|ogg|flac|m4a|aac|webm)$/i.test(file.name))) {
       handleImportFile(file);
     }
   };
@@ -1274,6 +1284,7 @@ export default function App() {
         onOpenAppearance={() => setAppearanceModalOpen((v) => !v)}
         onExportWav={handleExportWav}
         onOpenVstExport={() => setVstModalOpen(true)}
+        toolShortcuts={toolShortcuts}
       />
 
       {/* Melodyne Studio Aluminum-Silver Toolbar */}
@@ -1302,7 +1313,7 @@ export default function App() {
         onTogglePlay={handleTogglePlay}
         onToggleLoop={() => setIsLooping((l) => !l)}
         onToggleSolo={() => setIsSolo((s) => !s)}
-        onToggleBypass={handleToggleBypass}
+        onSetBypass={handleSetBypass}
         onToggleRecord={handleToggleRecord}
         onToggleNoteAudition={() => setNoteAuditionEnabled((v) => !v)}
         onToggleOriginalNotes={() => setShowOriginalNotes((v) => !v)}
@@ -1348,8 +1359,8 @@ export default function App() {
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
-                    onClick={handleToggleBypass}
-                    title={isBypassed ? 'Đang nghe bản gốc (bấm để bật chỉnh sửa)' : 'Đang bật chỉnh sửa (bấm để so sánh bản gốc)'}
+                    onClick={() => handleSetBypass(true)}
+                    title="Nghe bản gốc (Original Bypass)"
                     className={`w-[18px] h-[18px] flex items-center justify-center rounded-[2px] ${
                       isBypassed ? 'opacity-100' : 'opacity-45 hover:opacity-80'
                     }`}
@@ -1360,8 +1371,8 @@ export default function App() {
                     </svg>
                   </button>
                   <button
-                    onClick={handleToggleBypass}
-                    title="Chỉnh sửa nốt trực tiếp"
+                    onClick={() => handleSetBypass(false)}
+                    title="Chỉnh sửa nốt trực tiếp (Tuned)"
                     className={`w-[18px] h-[18px] flex items-center justify-center rounded-[2px] ${
                       !isBypassed ? 'opacity-100' : 'opacity-40 hover:opacity-80'
                     }`}
@@ -1421,6 +1432,7 @@ export default function App() {
         )}
 
         <PitchCanvas
+          trackKey={trackLoadSeq}
           notes={notes}
           duration={duration}
           globalPeaks={globalPeaks}

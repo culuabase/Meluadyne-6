@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Clock,
@@ -65,7 +65,7 @@ interface MelodyneToolbarProps {
   onTogglePlay: () => void;
   onToggleLoop: () => void;
   onToggleSolo: () => void;
-  onToggleBypass: () => void;
+  onSetBypass: (bypassed: boolean) => void;
   onToggleNoteAudition: () => void;
   onToggleOriginalNotes: () => void;
   onToggleRecord: () => void;
@@ -122,7 +122,7 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
   onTogglePlay,
   onToggleLoop,
   onToggleSolo,
-  onToggleBypass,
+  onSetBypass,
   onToggleNoteAudition,
   onToggleOriginalNotes,
   onToggleRecord,
@@ -151,8 +151,10 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
       return {};
     }
   });
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const [openMacro, setOpenMacro] = useState<'pitch' | 'time' | 'level' | 'vibrato' | 'shortcuts' | null>(null);
   const [capturingTool, setCapturingTool] = useState<ToolMode | null>(null);
+  const [bpmDraft, setBpmDraft] = useState<string>(String(bpm));
   const [pitchCenter, setPitchCenter] = useState<number>(typeof macroDefaults.pitchCenter === 'number' ? macroDefaults.pitchCenter : 85);
   const [pitchDrift, setPitchDrift] = useState<number>(typeof macroDefaults.pitchDrift === 'number' ? macroDefaults.pitchDrift : 65);
   const [timeQuant, setTimeQuant] = useState<number>(typeof macroDefaults.timeQuant === 'number' ? macroDefaults.timeQuant : 75);
@@ -186,6 +188,42 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
     }
   }, [loudCutPct, pitchCenter, pitchDrift, sibilantDb, softBoostPct, timeQuant, vibParams]);
 
+  useEffect(() => {
+    setBpmDraft(String(bpm));
+  }, [bpm]);
+
+  useEffect(() => {
+    if (!openMacro) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
+        setCapturingTool(null);
+        setOpenMacro(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (capturingTool) {
+          setCapturingTool(null);
+        } else {
+          setOpenMacro(null);
+        }
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [capturingTool, openMacro]);
+
+  const commitBpmDraft = () => {
+    const parsed = Number(bpmDraft);
+    const clamped = Number.isFinite(parsed) ? Math.max(40, Math.min(240, Math.round(parsed))) : bpm;
+    setBpmDraft(String(clamped));
+    if (clamped !== bpm) onBpmChange(clamped);
+  };
+
   const isClassic = canvasTheme === 'classic';
   const scopeLabel = selectedNotes.length > 0 ? `${selectedNotes.length} nốt` : `Tất cả (${totalNotes})`;
 
@@ -216,6 +254,7 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
 
   return (
     <div
+      ref={toolbarRef}
       className={`relative h-[42px] px-2.5 flex items-center justify-between gap-2 border-b select-none transition-colors ${
         isClassic
           ? 'bg-[#d0d2d7] border-[#a5a8b0] text-[#1c1f24]'
@@ -310,8 +349,25 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
             type="number"
             min={40}
             max={240}
-            value={bpm}
-            onChange={(e) => onBpmChange(Math.max(40, Math.min(240, Number(e.target.value) || 120)))}
+            value={bpmDraft}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setBpmDraft(raw);
+              const parsed = Number(raw);
+              if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 40 && parsed <= 240) {
+                onBpmChange(Math.round(parsed));
+              }
+            }}
+            onBlur={commitBpmDraft}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                commitBpmDraft();
+                (e.currentTarget as HTMLInputElement).blur();
+              } else if (e.key === 'Escape') {
+                setBpmDraft(String(bpm));
+                (e.currentTarget as HTMLInputElement).blur();
+              }
+            }}
             className="h-full w-11 bg-transparent text-center font-mono text-[11.5px] tabular-nums focus:outline-none"
           />
           <select
@@ -339,7 +395,7 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
           }`}
         >
           <button
-            onClick={onToggleBypass}
+            onClick={() => onSetBypass(false)}
             title="Chỉnh sửa (Tuned)"
             className={`h-full px-2 flex items-center justify-center ${
               !isBypassed ? 'bg-white shadow-[inset_0_0_0_1px_#b56534]' : 'opacity-60 hover:opacity-100'
@@ -351,7 +407,7 @@ export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({
             </svg>
           </button>
           <button
-            onClick={onToggleBypass}
+            onClick={() => onSetBypass(true)}
             title="Nghe bản gốc (Original Bypass)"
             className={`h-full px-2 border-l flex items-center justify-center ${
               isClassic ? 'border-[#b6b9c1]' : 'border-[#2f3440]'

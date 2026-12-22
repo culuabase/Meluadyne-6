@@ -62,6 +62,7 @@ interface PitchCanvasProps {
   onZoomChange: (nextPxPerSec: number, nextPxPerSemi: number) => void;
   onOpenContextPalette: (screenX: number, screenY: number) => void;
   onDoubleClickEmpty?: (time: number) => void;
+  trackKey?: number;
 }
 
 type DragKind =
@@ -105,6 +106,7 @@ interface DragState {
   anchorTime?: number;
   anchorMidi?: number;
   altDown?: boolean;
+  neighborSnapshots?: Map<string, PitchNote>;
 }
 
 const COL_TUNING_WIDTH = 22;
@@ -236,6 +238,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
   onZoomChange,
   onOpenContextPalette,
   onDoubleClickEmpty,
+  trackKey = 0,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -306,9 +309,9 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  const hasCenteredRef = useRef(false);
+  const lastCenteredKeyRef = useRef<number | null>(null);
   useEffect(() => {
-    if (hasCenteredRef.current || viewport.height <= 300 || notes.length === 0) return;
+    if (lastCenteredKeyRef.current === trackKey || viewport.height <= 300 || notes.length === 0) return;
     const avgMidi = notes.reduce((acc, n) => acc + n.origMidi, 0) / notes.length;
     const targetRowY = (MIDI_MAX - avgMidi) * pxPerSemitone;
     const desiredScrollTop = clamp(
@@ -316,9 +319,10 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       0,
       Math.max(0, totalHeight - (viewport.height - RULER_HEIGHT))
     );
+    setScrollLeft(0);
     setScrollTop(desiredScrollTop);
-    hasCenteredRef.current = true;
-  }, [notes, pxPerSemitone, totalHeight, viewport.height]);
+    lastCenteredKeyRef.current = trackKey;
+  }, [notes, pxPerSemitone, totalHeight, trackKey, viewport.height]);
 
   const timeToScreenX = useCallback(
     (time: number) => KEYBOARD_WIDTH + time * pxPerSecond - scrollLeft,
@@ -1947,6 +1951,20 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       else if (tool === 'timing') kind = edge === 'left' ? 'resize-left' : edge === 'right' ? 'resize-right' : 'move-time';
       else kind = edge === 'left' ? 'resize-left' : edge === 'right' ? 'resize-right' : 'move-pitch';
 
+      let neighborSnapshots: Map<string, PitchNote> | undefined;
+      if (
+        nextSelection.size === 1 &&
+        (kind === 'move-time' || kind === 'resize-left' || kind === 'resize-right')
+      ) {
+        const sorted = [...notes].sort((a, b) => a.start - b.start);
+        const sIdx = sorted.findIndex((n) => n.id === note.id);
+        neighborSnapshots = new Map<string, PitchNote>();
+        if (sIdx > 0) neighborSnapshots.set(sorted[sIdx - 1].id, { ...sorted[sIdx - 1] });
+        if (sIdx >= 0 && sIdx + 1 < sorted.length) {
+          neighborSnapshots.set(sorted[sIdx + 1].id, { ...sorted[sIdx + 1] });
+        }
+      }
+
       onStartHoldAudition(Math.round(note.targetMidi));
 
       dragRef.current = {
@@ -1962,6 +1980,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         fineMode: e.altKey,
         lastAuditionMidi: Math.round(note.targetMidi),
         hasMutated: false,
+        neighborSnapshots,
       };
       return;
     }
@@ -2293,8 +2312,12 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         const sIdx = sorted.findIndex((n) => n.id === drag.primaryId);
         const prevNote = sIdx > 0 ? sorted[sIdx - 1] : null;
         const nextNote = sIdx >= 0 && sIdx + 1 < sorted.length ? sorted[sIdx + 1] : null;
-        const prevOrig = prevNote ? (drag.initialNotes.get(prevNote.id) ?? prevNote) : null;
-        const nextOrig = nextNote ? (drag.initialNotes.get(nextNote.id) ?? nextNote) : null;
+        const prevOrig = prevNote
+          ? (drag.neighborSnapshots?.get(prevNote.id) ?? drag.initialNotes.get(prevNote.id) ?? prevNote)
+          : null;
+        const nextOrig = nextNote
+          ? (drag.neighborSnapshots?.get(nextNote.id) ?? drag.initialNotes.get(nextNote.id) ?? nextNote)
+          : null;
 
         const minStart = prevOrig ? prevOrig.start + minDur : 0;
         const maxStart = nextOrig ? Math.max(minStart, nextOrig.end - minDur - len) : Infinity;
@@ -2306,12 +2329,12 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
           if (note.id === drag.primaryId) {
             return { ...note, start: nextStart, end: nextEnd };
           }
-          // Push/compress ONLY the immediately adjacent left neighbor's end
+          // Push/compress ONLY the immediately adjacent left neighbor's end and restore on pull-back
           if (prevNote && note.id === prevNote.id) {
             const basePrevEnd = prevOrig ? prevOrig.end : note.end;
             return { ...note, end: nextStart < basePrevEnd ? nextStart : basePrevEnd };
           }
-          // Push/compress ONLY the immediately adjacent right neighbor's start
+          // Push/compress ONLY the immediately adjacent right neighbor's start and restore on pull-back
           if (nextNote && note.id === nextNote.id) {
             const baseNextStart = nextOrig ? nextOrig.start : note.start;
             return { ...note, start: nextEnd > baseNextStart ? nextEnd : baseNextStart };
@@ -2334,25 +2357,33 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         const sIdx = sorted.findIndex((n) => n.id === drag.primaryId);
         const prevNote = sIdx > 0 ? sorted[sIdx - 1] : null;
         const nextNote = sIdx >= 0 && sIdx + 1 < sorted.length ? sorted[sIdx + 1] : null;
+        const prevOrig = prevNote
+          ? (drag.neighborSnapshots?.get(prevNote.id) ?? drag.initialNotes.get(prevNote.id) ?? prevNote)
+          : null;
+        const nextOrig = nextNote
+          ? (drag.neighborSnapshots?.get(nextNote.id) ?? drag.initialNotes.get(nextNote.id) ?? nextNote)
+          : null;
         drag.hasMutated = true;
 
         if (drag.kind === 'resize-left') {
-          const minStart = prevNote ? prevNote.start + minDur : 0;
+          const minStart = prevOrig ? prevOrig.start + minDur : 0;
           const nextStart = clamp(initPrimary.start + dt, minStart, initPrimary.end - minDur);
           updated = notes.map((note) => {
             if (note.id === drag.primaryId) return { ...note, start: nextStart };
-            if (prevNote && note.id === prevNote.id && nextStart < note.end) {
-              return { ...note, end: nextStart };
+            if (prevNote && note.id === prevNote.id) {
+              const basePrevEnd = prevOrig ? prevOrig.end : note.end;
+              return { ...note, end: nextStart < basePrevEnd ? nextStart : basePrevEnd };
             }
             return note;
           });
         } else {
-          const maxEnd = nextNote ? Math.max(initPrimary.start + minDur, nextNote.end - minDur) : Infinity;
+          const maxEnd = nextOrig ? Math.max(initPrimary.start + minDur, nextOrig.end - minDur) : Infinity;
           const nextEnd = clamp(initPrimary.end + dt, initPrimary.start + minDur, maxEnd);
           updated = notes.map((note) => {
             if (note.id === drag.primaryId) return { ...note, end: nextEnd };
-            if (nextNote && note.id === nextNote.id && nextEnd > note.start) {
-              return { ...note, start: nextEnd };
+            if (nextNote && note.id === nextNote.id) {
+              const baseNextStart = nextOrig ? nextOrig.start : note.start;
+              return { ...note, start: nextEnd > baseNextStart ? nextEnd : baseNextStart };
             }
             return note;
           });
@@ -2438,7 +2469,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
 
         if (drag.kind === 'transition-smooth') {
           drag.hasMutated = true;
-          const basePct = init.transitionSmoothPct ?? 50;
+          const basePct = init.transitionSmoothPct ?? 20;
           const nextPct = clamp(Math.round(basePct + dy * 1.15 - dx * 0.25), 0, 100);
           const mappedMs = Math.round(6 + (nextPct / 100) * 86);
           return { ...note, transitionSmoothPct: nextPct, transitionMs: mappedMs };
@@ -2463,7 +2494,7 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
             text: `${midiToNoteName(p.targetMidi)} ${formatCents(getCentsDeviation(p.targetMidi))}`,
           });
         } else if (drag.kind === 'transition-smooth') {
-          const pct = p.transitionSmoothPct ?? 50;
+          const pct = p.transitionSmoothPct ?? 20;
           const desc = pct <= 12 ? 'Gắt' : pct >= 82 ? 'Mềm mượt' : 'Tự nhiên';
           setDragLabel({
             x: x + 16,
@@ -2792,10 +2823,12 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     onAuditionMidi(target);
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+  const handleWheelNative = useCallback((e: WheelEvent) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
       const mx = Math.max(KEYBOARD_WIDTH, e.clientX - rect.left);
       const my = Math.max(RULER_HEIGHT, e.clientY - rect.top);
       const anchorT = Math.max(0, screenXToTime(mx));
@@ -2831,7 +2864,18 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       setScrollLeft((prev) => clamp(prev + e.deltaX, 0, Math.max(0, totalWidth - (viewport.width - KEYBOARD_WIDTH))));
       setScrollTop((prev) => clamp(prev + e.deltaY, 0, Math.max(0, totalHeight - (viewport.height - RULER_HEIGHT))));
     }
-  };
+  }, [duration, onZoomChange, pxPerSecond, pxPerSemitone, screenXToTime, screenYToMidi, totalHeight, totalWidth, viewport.height, viewport.width]);
+
+  const wheelHandlerRef = useRef(handleWheelNative);
+  wheelHandlerRef.current = handleWheelNative;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const listener = (e: WheelEvent) => wheelHandlerRef.current(e);
+    canvas.addEventListener('wheel', listener, { passive: false });
+    return () => canvas.removeEventListener('wheel', listener);
+  }, []);
 
   const resetFitView = useCallback(() => {
     const fitPxSec =
@@ -2896,7 +2940,6 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
         onPointerCancel={handlePointerUp}
         onPointerLeave={() => setPointerPos(null)}
         onDoubleClick={handleDoubleClick}
-        onWheel={handleWheel}
         onAuxClick={(e) => {
           if (e.button === 1) e.preventDefault();
         }}
